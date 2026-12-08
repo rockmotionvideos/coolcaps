@@ -479,6 +479,8 @@ body.is-pro .probadge { display: none; }
 .result { flex: 1; min-height: 0; display: flex; flex-direction: column; padding: 0 18px calc(18px + env(safe-area-inset-bottom, 0px)); gap: 14px; }
 .result .frame { flex: 1; min-height: 0; border-radius: var(--r-lg); overflow: hidden; background: #000; display: grid; place-items: center; border: 1px solid var(--line); }
 .result .frame video { width: 100%; height: 100%; object-fit: contain; }
+.result .frame img, .player img { width: 100%; height: 100%; object-fit: contain; display: block; }
+.result .frame.checker, .player.checker { background: repeating-conic-gradient(#3a3744 0 25%, #24222b 0 50%) 0 0 / 22px 22px; }
 .result h2 { margin: 0; font-size: 46px; line-height: .95; }
 .fname { font: 12px var(--mono); color: var(--muted); word-break: break-all; margin: 0; }
 .e-num { font-size: 110px; line-height: .9; color: var(--accent); }
@@ -1618,7 +1620,7 @@ const STANDALONE = matchMedia("(display-mode: standalone)").matches || navigator
 const FAKE = /[?&]fake=1/.test(location.search);  // test mode: uses words.json instead of Whisper
 async function boot() {
   INFO = {
-    fonts: CAPTION_FONTS, default_font: "poppins", gap: 0.6, version: "6.4 (phone)",
+    fonts: CAPTION_FONTS, default_font: "poppins", gap: 0.6, version: "6.5 (phone)",
     colors: { white: "#FFFFFF", black: "#000000", yellow: "#FFE600", green: "#39FF14", red: "#FF3B30", pink: "#FF2D95", purple: "#8B3DFF", blue: "#2F80FF", cyan: "#00E5FF", orange: "#FF8A00" },
   };
   INFO.fonts.forEach((f) => (FONT[f.key] = f));
@@ -1831,7 +1833,7 @@ async function keepInLibrary(item) {
     return false;
   }
 }
-const niceVid = (n) => n.replace(/\.(mp4|webm)$/i, "");
+const niceVid = (n) => n.replace(/\.(mp4|webm|mov)$/i, "");
 async function usedBytes() { try { const q = await navigator.storage.estimate(); return q.usage || 0; } catch { return null; } }
 async function showSpace() {
   try {
@@ -2028,7 +2030,9 @@ function refreshPlan() {
 function openPlayer(it) {
   openSheet((sh) => {
     const url = URL.createObjectURL(it.blob);
-    const fr = el("div", "player"), v = el("video"); v.src = url; v.controls = true; v.autoplay = true; v.loop = true; v.playsInline = true; fr.append(v);
+    const isMov = /\.mov$/i.test(it.name), fr = el("div", "player" + (isMov ? " checker" : "")), v = el(isMov ? "img" : "video");
+    if (isMov) { v.src = it.thumb; v.alt = "Preview of your transparent captions"; } else { v.src = url; v.controls = true; v.autoplay = true; v.loop = true; v.playsInline = true; }
+    fr.append(v);
     sh.append(fr, el("h3", "", niceVid(it.name)), el("p", "sub", `${ago(it.mtime)} · ${mb(it.size)}`));
     const row = el("div", "btnrow");
     const save = el("button", "btn primary", "Save to phone"); save.onclick = () => saveToPhone(it);
@@ -3942,6 +3946,82 @@ async function recordCaptions({ ow, oh, vw, vh, groups, SS, dur, bg, first }) {
   if (!blob.size) throw new Error("The recording came out empty. Keep Cool Caps open on screen while it exports, then try again.");
   return { blob, type, thumb, ext: type.includes("mp4") ? "mp4" : "webm" };
 }
+/* ===================== Transparent captions as a QuickTime .mov =====================
+   Browsers can't write ProRes, so each frame is a lossless PNG (with its see-through background) stored
+   inside a .mov file. Premiere, After Effects and DaVinci Resolve read this. It's drawn frame by frame, so it
+   doesn't have to run in real time. */
+const mU32 = (...a) => { const o = new Uint8Array(a.length * 4), dv = new DataView(o.buffer); a.forEach((v, i) => dv.setUint32(i * 4, v >>> 0)); return o; };
+const mU16 = (...a) => { const o = new Uint8Array(a.length * 2), dv = new DataView(o.buffer); a.forEach((v, i) => dv.setUint16(i * 2, v & 0xffff)); return o; };
+const mTag = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0));
+const mZero = (n) => new Uint8Array(n);
+const mPascal = (s, total) => { const o = new Uint8Array(total); o[0] = Math.min(s.length, total - 1); for (let i = 0; i < o[0]; i++) o[1 + i] = s.charCodeAt(i); return o; };
+function mAtom(type, ...parts) {
+  let size = 8; for (const p of parts) size += p.length;
+  const out = new Uint8Array(size); new DataView(out.buffer).setUint32(0, size); out.set(mTag(type), 4);
+  let o = 8; for (const p of parts) { out.set(p, o); o += p.length; }
+  return out;
+}
+// frames: array of PNG Blobs, all w × h. fps: whole number. Returns a Blob of the finished .mov
+function buildMov(frames, w, h, fps) {
+  const n = frames.length, TS = fps * 100, delta = 100, dur = n * delta;
+  const sizes = frames.map((f) => f.size);
+  const ftyp = mAtom("ftyp", mTag("qt  "), mU32(0x20050300), mTag("qt  "));
+  const dataBytes = sizes.reduce((a, b) => a + b, 0);
+  if (ftyp.length + 8 + dataBytes > 0xfffffff0) throw new Error("These captions are too big for one .mov file. Try a shorter video.");
+  const mdatHead = mU32(8 + dataBytes, 0); mdatHead.set(mTag("mdat"), 4);
+  const offsets = []; let off = ftyp.length + 8; for (const s of sizes) { offsets.push(off); off += s; }
+  const now = (Math.floor(Date.now() / 1000) + 2082844800) >>> 0;   // QuickTime counts seconds from 1904
+  const matrix = mU32(0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000);
+  const mvhd = mAtom("mvhd", mU32(0, now, now, TS, dur, 0x10000), mU16(0x0100), mZero(10), matrix, mZero(24), mU32(2));
+  const tkhd = mAtom("tkhd", mU32(0x0f, now, now, 1, 0, dur), mZero(8), mU16(0, 0, 0, 0), matrix, mU32(w * 65536, h * 65536));
+  const mdhd = mAtom("mdhd", mU32(0, now, now, TS, dur), mU16(0x55c4, 0));
+  const hdlr = mAtom("hdlr", mU32(0), mTag("mhlr"), mTag("vide"), mU32(0, 0, 0), mPascal("Cool Caps video", 16));
+  const vmhd = mAtom("vmhd", mU32(1), mU16(0, 0, 0, 0));
+  const dhlr = mAtom("hdlr", mU32(0), mTag("dhlr"), mTag("alis"), mU32(0, 0, 0), mPascal("Cool Caps data", 15));
+  const dinf = mAtom("dinf", mAtom("dref", mU32(0, 1), mAtom("alis", mU32(1))));
+  const entry = mAtom("png ", mZero(6), mU16(1), mU16(0, 0), mU32(0, 0, 0), mU16(w, h), mU32(0x480000, 0x480000, 0), mU16(1), mPascal("PNG", 32), mU16(32, 0xffff));
+  const stsd = mAtom("stsd", mU32(0, 1), entry);
+  const stts = mAtom("stts", mU32(0, 1, n, delta));
+  const stsc = mAtom("stsc", mU32(0, 1, 1, 1, 1));
+  const stsz = mAtom("stsz", mU32(0, 0, n, ...sizes));
+  const stco = mAtom("stco", mU32(0, n, ...offsets));
+  const stbl = mAtom("stbl", stsd, stts, stsc, stsz, stco);
+  const minf = mAtom("minf", vmhd, dhlr, dinf, stbl);
+  const moov = mAtom("moov", mvhd, mAtom("trak", tkhd, mAtom("mdia", mdhd, hdlr, minf)));
+  return new Blob([ftyp, mdatHead, ...frames, moov], { type: "video/quicktime" });
+}
+
+// Draws the captions one frame at a time on a see-through canvas (no need to run in real time) and packs them into a .mov
+async function recordMov({ ow, oh, vw, vh, groups, SS, dur, first }) {
+  const FPS = 30, n = Math.max(1, Math.round(dur * FPS));
+  const cnv = el("canvas"); cnv.width = ow; cnv.height = oh;
+  const ctx = cnv.getContext("2d");
+  const paint = (t) => { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, ow, oh); ctx.setTransform(ow / vw, 0, 0, oh / vh, 0, 0); drawFrame(ctx, vw, vh, groups, t, SS); drawWatermark(ctx, vw, vh, t); };
+  const toPng = (c) => new Promise((res, rej) => c.toBlob((b) => (b ? res(b) : rej(new Error("Couldn't save a frame. Try a shorter video."))), "image/png"));
+  const makeThumb = () => { const c = el("canvas"); c.width = 360; c.height = Math.round(360 * oh / ow); c.getContext("2d").drawImage(cnv, 0, 0, c.width, c.height); return c.toDataURL("image/png"); };
+  const frames = new Array(n), queue = [], thumbAt = Math.min(dur * 0.5, first + 0.4), t0 = performance.now();
+  let thumb = null, lastUi = 0;
+  for (let i = 0; i < n; i++) {
+    if (view !== "result") throw new Error("Export stopped.");
+    const t = i / FPS;
+    paint(t);
+    if (!thumb && t >= thumbAt) thumb = makeThumb();
+    queue.push([i, toPng(cnv)]);   // the browser copies the picture right now and compresses it in the background
+    if (queue.length >= 6) { const [j, pr] = queue.shift(); frames[j] = await pr; }
+    const secs = (performance.now() - t0) / 1000;
+    if (secs - lastUi > 0.25) {
+      lastUi = secs; const done = i / n;
+      resultProgress(Math.min(0.97, 0.97 * done), "Drawing your captions one frame at a time. Keep Cool Caps open on screen.", done > 0.03 ? secs * (1 - done) / done + 1 : null, "Step 1 of 2 · Drawing the captions");
+      await new Promise((r) => setTimeout(r, 0));   // let the screen update
+    }
+  }
+  for (const [j, pr] of queue) frames[j] = await pr;
+  if (!thumb) { paint(Math.min(thumbAt, dur)); thumb = makeThumb(); }
+  resultProgress(0.98, "Putting the .mov together…", null, "Step 2 of 2 · Saving your video");
+  const blob = buildMov(frames, ow, oh, FPS);
+  if (!blob.size) throw new Error("The file came out empty. Try again.");
+  return { blob, type: "video/quicktime", thumb, ext: "mov" };
+}
 $("#exportBtn").onclick = () => doExport("video");
 $("#exportMore").onclick = () => {
   if (!job || !words.length) return;
@@ -3960,6 +4040,7 @@ $("#exportMore").onclick = () => {
     sh.append(opt("", "#00D000", "Captions on green screen", "MP4. Works in every editor: add it on top and remove the green (chroma key).", "green"));
     sh.append(opt("", "#1030FF", "Captions on blue screen", "MP4. Pick this if your captions use green.", "blue"));
     sh.append(opt("chk", "", "See-through captions", "WebM with a transparent background, for editors that support it. Takes as long as the video.", "clear"));
+    sh.append(opt("chk", "", "Transparent captions (.mov)", "QuickTime .mov with a see-through background, no keying needed. Works in Premiere, After Effects and DaVinci Resolve. Drawn frame by frame, so longer videos take a few minutes.", "mov"));
     sh.append(el("p", "fine", "Captions-only files have no sound and are the same length as your video, so they line up when you put them at the start."));
   });
 };
@@ -4006,7 +4087,7 @@ async function doExport(mode = "video") {
     const groups = groupWords(W, SS.words, SS.smart, INFO.gap, SS);
     const bitrate = BITRATE[QL === "max" && !isPro() ? "high" : QL] || 12e6;
     const stem = (job.name || "video").replace(/\.[^.]+$/, "");
-    const capName = capsOnly ? `${stem} - captions only (${mode === "clear" ? "see-through" : mode + " screen"})` : "";
+    const capName = capsOnly ? `${stem} - captions only (${mode === "clear" || mode === "mov" ? "see-through" : mode + " screen"})` : "";
     const finishCaps = async (r, how) => {
       const item = { id: Date.now(), name: `${capName}.${r.ext}`, mtime: Date.now() / 1000, size: r.blob.size, type: r.type, blob: r.blob, thumb: r.thumb, capsOnly: mode };
       if (!item.thumb) { const c = el("canvas"); c.width = 180; c.height = 320; item.thumb = c.toDataURL("image/jpeg", 0.5); }
@@ -4015,6 +4096,10 @@ async function doExport(mode = "video") {
       logProblem(`export ok · captions only (${mode}) · ${how} · ${r.type} · ${mb(item.size)} · ${ow}x${oh} · library ${item.kept ? "saved" : "NOT saved"}`);
       showDone(item);
     };
+    if (mode === "mov") {  // transparent .mov: drawn frame by frame, not in real time
+      const r = await recordMov({ ow, oh, vw, vh, groups, SS, dur: D0, first: W[0].start });
+      return await finishCaps(r, "drawn frame by frame");
+    }
     if (mode === "clear") {  // see-through captions can only be recorded in real time
       const r = await recordCaptions({ ow, oh, vw, vh, groups, SS, dur: D0, bg: null, first: W[0].start });
       return await finishCaps(r, "recorded");
@@ -4161,8 +4246,12 @@ function showDone(it) {
   tellDone("Your captioned video is ready.");
   $("#resTitle").textContent = "Done";
   const r = $("#result"); r.textContent = "";
-  const fr = el("div", "frame"), v = el("video"); v.src = URL.createObjectURL(it.blob); v.controls = true; v.autoplay = true; v.loop = true; v.playsInline = true; fr.append(v);
-  { // if playback freezes (seen on some phones right after an export), reload the player where it stopped
+  const isMov = /\.mov$/i.test(it.name);   // a transparent .mov can't be played in the browser, so show a see-through preview picture instead
+  const fr = el("div", "frame"), v = el(isMov ? "img" : "video");
+  if (isMov) { v.src = it.thumb; v.alt = "Preview of your transparent captions"; fr.classList.add("checker"); }
+  else { v.src = URL.createObjectURL(it.blob); v.controls = true; v.autoplay = true; v.loop = true; v.playsInline = true; }
+  fr.append(v);
+  if (!isMov) { // if playback freezes (seen on some phones right after an export), reload the player where it stopped
     let last = -1, stuck = 0, tries = 0;
     const watch = setInterval(() => {
       if (!v.isConnected) return clearInterval(watch);
@@ -4190,7 +4279,7 @@ function showDone(it) {
   if (st.streak > 1 && st.streak === st.best) badges.append(el("span", "", "🏆 Best streak yet"));
   const lines = ["It's ready.", "Nailed it.", "That's a banger.", "Ready to post.", "Looking good."];
   const done2 = el("button", "btn ghost", "Done"); done2.onclick = () => go("home"); row.append(done2);
-  r.append(fr, el("h2", "display", lines[(st.count - 1) % lines.length]), badges, share, row, (it.capsOnly ? el("p", "fname", it.capsOnly === "clear" ? "In your editor, put this on a layer above your video. No keying needed." : `In your editor, put this on a layer above your video and remove the ${it.capsOnly} with chroma key.`) : ""), el("p", "fname", (it.kept === false ? "Couldn't keep this one in your Library (your phone's storage may be full). Save it to your phone now · " : "Kept in your Library · ") + it.name));
+  r.append(fr, el("h2", "display", lines[(st.count - 1) % lines.length]), badges, share, row, (it.capsOnly ? el("p", "fname", it.capsOnly === "mov" ? "Transparent .mov. The picture above is only a preview, because browsers can't play this kind of file. Open it in your editor and put it on a layer above your video. No keying needed." : it.capsOnly === "clear" ? "In your editor, put this on a layer above your video. No keying needed." : `In your editor, put this on a layer above your video and remove the ${it.capsOnly} with chroma key.`) : ""), el("p", "fname", (it.kept === false ? "Couldn't keep this one in your Library (your phone's storage may be full). Save it to your phone now · " : "Kept in your Library · ") + it.name));
   if (!isPro() && inPlayApp()) { const wm = el("button", "linkbtn", "Remove the Cool Caps badge with Pro"); wm.onclick = () => paywall(); r.append(wm); }
   if ((IS_IOS && !STANDALONE) || IN_APP) r.append(el("p", "fname", IN_APP ? "Tip: save it now. In-app browsers don't always keep your Library." : "Tip: save it to Photos. Safari can clear the Library if you don't open Cool Caps for a while. Adding Cool Caps to your Home Screen keeps it."));
   if (it.kept === false) { const w = el("p", "fname", "Heads up: your phone had no room to keep this in the Library. Tap Save to phone so you don't lose it."); w.style.color = "#ffb4a8"; r.append(w); }
