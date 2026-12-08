@@ -961,7 +961,7 @@ const PRO = new Set([...Object.keys(STYLE_GROUPS[1][2]), ...Object.keys(KIN)]);
 const LIC_KEY = "coolcaps.pro";
 let PLAYST = (() => { try { return JSON.parse(localStorage.getItem("coolcaps.play")) || {}; } catch { return {}; } })();
 let LIC = (() => { try { return JSON.parse(localStorage.getItem(LIC_KEY)) || null; } catch { return null; } })();
-const isPro = () => PLAYST.app ? !!PLAYST.pro : (!LOCK_PRO || !!(LIC && LIC.ok));
+const isPro = () => true;
 const isLocked = (style) => !isPro() && PRO.has(style);
 const FREE_CLOUD_DAY = 3;                      // Free plan: this many cloud-written videos a day, then they come back tomorrow
 const FREE_SECS = 60;                          // Free plan: export videos up to this long
@@ -2947,7 +2947,7 @@ function analyzeVoice(a, ws) {
    Whisper large-v3 for the words with their timings. Long videos go up in 10-minute pieces. */
 const useCloud = () => !!CLOUD_URL;   // captions are always written in the cloud: the phone's own version wasn't good enough
 // Free plan: a few cloud-written videos a day, then the phone's own (slower) captions. Pro: unlimited cloud.
-const unlimitedCloud = () => PLAYST.app ? !!PLAYST.pro : (LOCK_PRO && !!(LIC && LIC.ok));
+const unlimitedCloud = () => true;
 const cloudCapped = () => !unlimitedCloud() && !IS_IOS;      // iPhones can't do the phone version reliably, so they aren't capped
 const todayKey = () => new Date().toLocaleDateString("en-CA");
 function cloudUsed() { try { const o = JSON.parse(localStorage.getItem("coolcaps.cloudday")); return o && o.d === todayKey() ? o.n | 0 : 0; } catch { return 0; } }
