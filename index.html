@@ -965,6 +965,7 @@ const isPro = () => true;
 const isLocked = (style) => !isPro() && PRO.has(style);
 const FREE_CLOUD_DAY = 3;                      // Free plan: this many cloud-written videos a day, then they come back tomorrow
 const FREE_SECS = 60;                          // Free plan: export videos up to this long
+const CAPTION_LEAD = 0.12;                    // seconds: captions appear this much earlier than the speech engine says (fixes the "a bit late" feel). Raise it if still late, lower it if too early.
 const cap1 = (t) => t ? t[0].toUpperCase() + t.slice(1) : t;
 // What in the current video needs Pro to export (Pro things all work in the preview, so people can try them)
 function proNeeds() {
@@ -2847,6 +2848,7 @@ async function startFile(file) {
       const r = await cloudTranscribe(cp ? cp.audio : keep, status, cOpts);
       ws = cp ? r.words.map((w) => { const s0 = mapBack(w.start, cp.map); return { ...w, start: s0, end: Math.max(s0 + 0.05, mapBack(w.end, cp.map)) }; }) : r.words;
       if (!ws.length && cp) { const r2 = await cloudTranscribe(keep, status, cOpts); ws = r2.words; r.lang = r.lang || r2.lang; }
+      ws = ws.map((w) => { const d = Math.min(CAPTION_LEAD, Math.max(0, w.start)); return { ...w, start: w.start - d, end: Math.max(w.start - d + 0.05, w.end - d) }; });   // show each word slightly early
       detectedLang = forced || r.lang || ""; detectConf = 1; lastTop = ""; detectFailed = false; lastEngine = "cloud";
       cloudNote = `cloud ${((performance.now() - t0) / 1000).toFixed(1)}s`;
       if (cloudCapped()) cloudBump();
