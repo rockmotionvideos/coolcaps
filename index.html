@@ -787,6 +787,13 @@ body.is-pro .probadge { display: none; }
           </div>
           <div class="grp"><div class="inline-row"><div><b>Smart pace ✨</b><span>Fewer words when you talk fast, more when you slow down</span></div><button class="switch" id="paceSw" role="switch" aria-label="Smart pace"></button></div></div>
           <div class="grp"><div class="inline-row"><div><b>Smart breaks</b><span>Start a new screen at the end of a sentence</span></div><button class="switch" id="smartSw" role="switch" aria-label="Smart breaks"></button></div></div>
+          <div class="phead" style="margin-top:14px"><b>Animation timing</b><span>Slow it down, speed it up, or move the captions earlier or later.</span></div>
+          <div class="grp">
+            <div class="slider"><div class="sl-top">Animation speed<span id="anVal"></span></div><input type="range" id="anR" min="40" max="250" step="10" aria-label="Animation speed"></div>
+            <div class="slider"><div class="sl-top">Earlier / later<span id="shVal"></span></div><input type="range" id="shR" min="-30" max="60" step="5" aria-label="Show captions earlier or later"></div>
+            <div class="slider"><div class="sl-top">Stay on screen<span id="hoVal"></span></div><input type="range" id="hoR" min="0" max="100" step="5" aria-label="Keep each caption on screen longer"></div>
+            <button class="btn ghost block" id="timingReset" style="margin-top:6px">Reset timing</button>
+          </div>
         </div>
 
         <div class="tpane" data-pane="text" hidden>
@@ -913,10 +920,10 @@ function groupWords(words, per, smart, gap, opt) {
   groups.bursts = opt && opt.bursts ? ws.filter((w) => !w._real && w.emoji !== "").map((w) => ({ t: w.start, e: w.emoji || autoEmoji(w.word), seed: Math.round(w.start * 1000) })).filter((b) => b.e) : [];
   return groups;
 }
-function findGroup(groups, t) {
+function findGroup(groups, t, hold = 0) {
   let lo = 0, hi = groups.length - 1, ans = -1;
   while (lo <= hi) { const m = (lo + hi) >> 1; if (groups[m][0].start <= t) { ans = m; lo = m + 1; } else hi = m - 1; }
-  if (ans >= 0) { const g = groups[ans]; if (t < g[g.length - 1].end) return ans; }
+  if (ans >= 0) { const g = groups[ans]; if (t < g[g.length - 1].end + hold) return ans; }
   return -1;
 }
 const lerp = (a, b, f) => a + (b - a) * Math.min(1, Math.max(0, f));
@@ -1240,6 +1247,7 @@ const popScale = (dt) => (dt < 90 ? lerp(0.7, 1.12, dt / 90) : dt < 170 ? lerp(1
 let drawErrors = 0;
 function drawFrame(ctx, vw, vh, groups, t, s) {
   let box = null;
+  t -= +s.shift || 0;   // "Earlier / later" slider: a positive number shows everything later
   try { ctx.save(); box = drawCaptions(ctx, vw, vh, groups, t, s); }
   catch (e) { if (drawErrors++ < 3) logProblem("draw " + s.style + ": " + e.message); }
   finally { ctx.restore(); }
@@ -1286,9 +1294,10 @@ function drawReveal(ctx, r, t, vw, vh, s) {
   ctx.restore();
 }
 function drawCaptions(ctx, vw, vh, groups, t, s) {
-  const gi = findGroup(groups, t);
+  const AK = clamp(+s.anim || 1, 0.4, 2.5), hold = clamp(+s.hold || 0, 0, 1.5);   // animation speed, and how long a caption stays after its last word
+  const gi = findGroup(groups, t, hold);
   if (gi < 0) return null;
-  const g = groups[gi], gs = g[0].start, ge = g[g.length - 1].end, dtg = (t - gs) * 1000;
+  const g = groups[gi], gs = g[0].start, ge = g[g.length - 1].end + hold, dtg = (t - gs) * 1000 * AK;
   let ai = 0; for (let j = 0; j < g.length; j++) if (g[j].start <= t) ai = j;
   const px = basePx(vw, vh, s), st = s.style;
   const base = (j) => (s.voices && g[j] && g[j].voice === 1 ? s.voice2 || "#7CF2D4" : s.color);
@@ -1326,7 +1335,7 @@ function drawCaptions(ctx, vw, vh, groups, t, s) {
       let x = -(widths.reduce((a, b) => a + b, 0) + sp * (l.items.length - 1)) / 2;
       l.items.forEach((it, k) => {
         let wx = x + widths[k] / 2; x += widths[k] + sp; if (rtl) wx = -wx;
-        const d = t - it.w.start; if (d < 0) return;
+        const d = (t - it.w.start) * AK; if (d < 0) return;
         const sc = (1.6 + (1 - 1.6) * easeOutBack(d / 0.24, 2.4)) * (s.loud ? loudK(it.w) : 1);
         ctx.save(); ctx.globalAlpha *= clamp01(d / 0.05); ctx.translate(wx, ly); ctx.scale(sc, sc);
         textFX(ctx, s, it.text, 0, 0, l.px, col(it.j)); ctx.restore();
@@ -1339,7 +1348,7 @@ function drawCaptions(ctx, vw, vh, groups, t, s) {
     const big = Math.min(px * 2.3, vw * s.maxw * 0.95 / tw100);
     const { cx, cy } = anchorFor(s, vw, vh, tw100 * big, big);
     box = { x0: cx - tw100 * big / 2, x1: cx + tw100 * big / 2, y0: cy - big / 2, y1: cy + big / 2 };
-    const d = t - w.start;
+    const d = (t - w.start) * AK;
     const prev = ai > 0 ? g[ai - 1] : gi > 0 && groups[gi - 1].at(-1).end >= gs - 0.05 ? groups[gi - 1].at(-1) : null;
     if (prev) {
       ctx.save(); ctx.globalAlpha = 0.22 * (1 - clamp01(d / 0.6)); ctx.font = kFont(s, big * 0.5);
@@ -1360,9 +1369,9 @@ function drawCaptions(ctx, vw, vh, groups, t, s) {
     let gsc = 1;
     if (st === "pop" || ((st === "karaoke" || st === "bounce" || st === "box" || st === "underline" || st === "highlighter" || st === "bubble" || st === "hollow" || st === "shine" || st === "jelly") && ai === 0)) gsc = popScale(dtg);
     if (st === "pop") ctx.rotate((1 - clamp01(dtg / 260)) * (gi % 2 ? 0.14 : -0.14) + Math.sin(t * 3) * 0.015);
-    if (st === "fade") ctx.globalAlpha = Math.max(0, Math.min(1, (t - gs) / 0.12, (ge - t) / 0.08));
+    if (st === "fade") ctx.globalAlpha = Math.max(0, Math.min(1, ((t - gs) * AK) / 0.12, (ge - t) / 0.08));
     if (st === "zoom") {
-      const dIn = t - gs, ex = easeInCubic(exitK(0.16));
+      const dIn = (t - gs) * AK, ex = easeInCubic(exitK(0.16));
       gsc = (0.2 + 0.8 * easeOutExpo(dIn / 0.35)) * (1 + 2.4 * ex);
       ctx.rotate((1 - easeOutExpo(dIn / 0.35)) * -0.18); ctx.globalAlpha = clamp01(dIn / 0.1) * (1 - ex);
     }
@@ -1373,7 +1382,7 @@ function drawCaptions(ctx, vw, vh, groups, t, s) {
 
     const items = lay.items;
     const slideRect = (padX, f) => {
-      const cur = items[ai], prv = items[Math.max(0, ai - 1)], k = ai === 0 ? 1 : easeOutExpo((t - g[ai].start) / 0.13);
+      const cur = items[ai], prv = items[Math.max(0, ai - 1)], k = ai === 0 ? 1 : easeOutExpo(((t - g[ai].start) * AK) / 0.13);
       const R = (it) => ({ x: it.left - padX, y: it.y, w: it.width + padX * 2 });
       const a = R(prv), b = R(cur);
       f(lerp(a.x, b.x, k), lerp(a.y, b.y, k), lerp(a.w, b.w, k));
@@ -1382,7 +1391,7 @@ function drawCaptions(ctx, vw, vh, groups, t, s) {
     if (st === "underline") slideRect(0, (x, y, w) => { ctx.save(); ctx.fillStyle = s.highlight; rrect(ctx, x, y + px * 0.5, w, px * 0.13, px * 0.07); ctx.fill(); ctx.restore(); });
 
     if (st === "glitch") {
-      const fr = Math.floor(t * 24), inten = Math.max(burst(t - gs, 0.25), 0.7 * burst(t - g[ai].start, 0.16));
+      const fr = Math.floor(t * 24), inten = Math.max(burst((t - gs) * AK, 0.25), 0.7 * burst((t - g[ai].start) * AK, 0.16));
       const off = px * 0.012 + px * 0.09 * inten;
       const drawAll = (dx) => {
         ctx.save(); ctx.globalAlpha *= 0.85;
@@ -1398,7 +1407,7 @@ function drawCaptions(ctx, vw, vh, groups, t, s) {
       }
     } else {
       items.forEach((it) => {
-        const j = it.j, d = t - it.w.start, wd = d * 1000;
+        const j = it.j, d = (t - it.w.start) * AK, wd = d * 1000;
         let sc = 1, dy = 0, alpha = 1, rot = 0, fill = col(j), o = {};
         if (st === "bounce" && j === ai) { sc = wd < 120 ? lerp(1.25, 1.08, wd / 120) : 1.08; dy = -Math.sin(clamp01(wd / 260) * Math.PI) * px * 0.24; }
         else if (st === "typewriter") { if (j > ai) return; if (j === ai) sc = wd < 100 ? lerp(1.15, 1, wd / 100) : 1; }
@@ -1531,6 +1540,7 @@ const DEFAULTS = {
   outline: "medium", outline_color: "#000000", shadow: "soft", glow: false, bg: "off", bg_color: "#000000", bg_alpha: 0.35,
   emoji: true, emoji_size: "m", scale: 1,
   pace: false, loud: false, bursts: false, voices: false, voice2: "#7CF2D4",
+  anim: 1, shift: 0, hold: 0,   // animation speed (1 = normal) · show captions earlier (-) / later (+), in seconds · keep each caption on screen longer, in seconds
 };
 const LOOK_RESET = { outline: "medium", outline_color: "#000000", shadow: "soft", glow: false, bg: "off" };
 const lookFor = (style) => { const l = STYLE_LOOKS[style] || {}; return { ...LOOK_RESET, ...l, font: validFont(l.font) }; };
@@ -1620,7 +1630,7 @@ const STANDALONE = matchMedia("(display-mode: standalone)").matches || navigator
 const FAKE = /[?&]fake=1/.test(location.search);  // test mode: uses words.json instead of Whisper
 async function boot() {
   INFO = {
-    fonts: CAPTION_FONTS, default_font: "poppins", gap: 0.6, version: "6.5 (phone)",
+    fonts: CAPTION_FONTS, default_font: "poppins", gap: 0.6, version: "6.6 (phone)",
     colors: { white: "#FFFFFF", black: "#000000", yellow: "#FFE600", green: "#39FF14", red: "#FF3B30", pink: "#FF2D95", purple: "#8B3DFF", blue: "#2F80FF", cyan: "#00E5FF", orange: "#FF8A00" },
   };
   INFO.fonts.forEach((f) => (FONT[f.key] = f));
@@ -1779,7 +1789,7 @@ function checkSharedStyle() {
 /* ===================== home ===================== */
 const DEMO = [["So", 0, 0.42], ["good,", 0.42, 0.84], ["right?", 0.84, 1.6]].map(([word, start, end]) => ({ word, start, end }));
 const DEMO_K = [["Make", 0, 0.36], ["it", 0.36, 0.6], ["move", 0.6, 1.1], ["now", 1.1, 2.1]].map(([word, start, end]) => ({ word, start, end }));
-const heroSettings = () => ({ ...S, ...lookFor(hero.styles[hero.k]), style: hero.styles[hero.k], size: 150, x: 0.5, y: 0.5, words: 2, smart: false, emoji: true, emoji_size: "m", maxw: 0.9, line: 1, bg_alpha: 0.2 });
+const heroSettings = () => ({ ...S, anim: 1, shift: 0, hold: 0, ...lookFor(hero.styles[hero.k]), style: hero.styles[hero.k], size: 150, x: 0.5, y: 0.5, words: 2, smart: false, emoji: true, emoji_size: "m", maxw: 0.9, line: 1, bg_alpha: 0.2 });
 function buildHome() {
   hero = { cap: new Captioner($("#heroCaps")), styles: ["karaoke", "box", "stack", "neon", "pop", "slam", "wave", "glitch", "gradient"], k: 0, loop: 2.35, last: 0,
     words: [["Make", 0, 0.38], ["every", 0.38, 0.78], ["word", 0.78, 1.25], ["hit.", 1.25, 2.1]].map(([word, start, end]) => ({ word, start, end })) };
@@ -2212,6 +2222,9 @@ function buildEditorControls() {
     bindRange("lineR", (v) => ({ line: v / 100 }), () => Math.round(S.line * 100), () => ($("#lineVal").textContent = S.line.toFixed(2) + "×")),
     bindRange("wR", (v) => ({ maxw: v / 100 }), () => Math.round(S.maxw * 100), () => ($("#wVal").textContent = Math.round(S.maxw * 100) + "%")),
     bindRange("baR", (v) => ({ bg_alpha: v / 100 }), () => Math.round(S.bg_alpha * 100), () => ($("#baVal").textContent = Math.round(S.bg_alpha * 100) + "%")),
+    bindRange("anR", (v) => ({ anim: v / 100 }), () => Math.round((S.anim || 1) * 100), () => { const a = S.anim || 1; $("#anVal").textContent = a < 0.95 ? `Slower · ${a.toFixed(1)}×` : a > 1.05 ? `Faster · ${a.toFixed(1)}×` : "Normal"; }),
+    bindRange("shR", (v) => ({ shift: v / 100 }), () => Math.round((S.shift || 0) * 100), () => { const d = S.shift || 0; $("#shVal").textContent = Math.abs(d) < 0.005 ? "On time" : d > 0 ? `${d.toFixed(2)}s later` : `${(-d).toFixed(2)}s earlier`; }),
+    bindRange("hoR", (v) => ({ hold: v / 100 }), () => Math.round((S.hold || 0) * 100), () => { const h = S.hold || 0; $("#hoVal").textContent = h < 0.005 ? "Off" : `+${h.toFixed(2)}s`; }),
   ];
   $("#capsSw").onclick = () => setS({ upper: !S.upper });
   const ol = { none: 0, thin: 1, medium: 2, thick: 3.5 };
@@ -2225,6 +2238,7 @@ function buildEditorControls() {
   $$("#esSeg button").forEach((b) => (b.onclick = () => setS({ emoji_size: b.dataset.v })));
   for (let n = 1; n <= 6; n++) { const b = el("button", "", String(n)); b.dataset.n = n; b.onclick = () => setS({ words: n }); $("#wpsChips").append(b); }
   $("#smartSw").onclick = () => setS({ smart: !S.smart });
+  $("#timingReset").onclick = () => { setS({ anim: 1, shift: 0, hold: 0 }); toast("Timing reset"); };
   $("#paceSw").onclick = () => { setS({ pace: !S.pace }); toast(S.pace ? "Smart pace on: words per screen now follow how fast you talk" : "Smart pace off"); };
   $("#loudSw").onclick = () => { setS({ loud: !S.loud }); if (S.loud && words.length && words.every((w) => w.loud == null)) toast("Add the video again to measure how loud each word is", true); };
   $("#voicesSw").onclick = () => {
